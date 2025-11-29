@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Dynaverse Creator (Flying Edit Mode)</title>
+<style>
+  body { margin: 0; overflow: hidden; font-family: sans-serif; color: white; }
+  canvas { display: block; }
+  #instructions {
+    position: absolute;
+    top: 10px; left: 10px;
+    background: rgba(0,0,0,0.5);
+    padding: 10px;
+    border-radius: 6px;
+  }
+  #newObjBtn, #undoBtn, #playBtn, #blockType, #textureType {
+    position: absolute;
+    padding: 8px 12px;
+    font-size: 16px;
+    border: none;
+    border-radius: 5px;
+    color: white;
+    cursor: pointer;
+  }
+  #newObjBtn { top: 60px; left: 10px; background: #28a745; }
+  #undoBtn { top: 100px; left: 10px; background: #dc3545; }
+  #playBtn { top: 140px; left: 10px; background: #007bff; }
+  #blockType { top: 180px; left: 10px; background: #6c757d; }
+  #textureType { top: 220px; left: 10px; background: #444; }
+  #codeBox {
+    position: absolute;
+    top: 280px; left: 10px;
+    width: 400px; height: 300px;
+    background: rgba(0,0,0,0.7);
+    padding: 10px;
+    overflow: auto;
+    border-radius: 6px;
+    white-space: pre-wrap;
+    font-family: monospace;
+    color: #0f0;
+  }
+</style>
+</head>
+<body>
+<div id="instructions">
+  W/S: forward/backward | A/D: left/right | I/K: up/down (edit mode) | Space: jump | Arrows: rotate camera
+</div>
+
+<button id="newObjBtn">+</button>
+<button id="undoBtn">-</button>
+<button id="playBtn">Play</button>
+
+<select id="blockType">
+  <option value="normal">Normal Block</option>
+  <option value="kill">Kill Block</option>
+</select>
+
+<select id="textureType"></select>
+
+<div id="codeBox"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+<script>
+// -----------------------------------------------------
+// SCENE SETUP
+// -----------------------------------------------------
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.appendChild(renderer.domElement);
+
+// Texture loader
+const textureLoader = new THREE.TextureLoader();
+
+// Sky
+scene.background = textureLoader.load(
+  "https://upload.wikimedia.org/wikipedia/commons/thumb/9/9d/Clouds_in_blue_sky.jpg/1200px-Clouds_in_blue_sky.jpg"
+);
+
+// Lighting
+const light = new THREE.DirectionalLight(0xffffff, 1);
+light.position.set(2, 5, 3);
+scene.add(light);
+
+// Ground
+const groundTex = textureLoader.load(
+  "https://upload.wikimedia.org/wikipedia/commons/thumb/d/da/Grey_slightly_dirty_stained_grungy_deteriorating_seamless_square_tiled_floor_paving_texture.jpg/1200px-Grey_slightly_dirty_stained_grungy_deteriorating_seamless_square_tiled_floor_paving_texture.jpg"
+);
+groundTex.wrapS = groundTex.wrapT = THREE.RepeatWrapping;
+groundTex.repeat.set(10,10);
+
+const ground = new THREE.Mesh(
+  new THREE.PlaneGeometry(50, 50),
+  new THREE.MeshStandardMaterial({ map: groundTex })
+);
+ground.rotation.x = -Math.PI / 2;
+scene.add(ground);
+
+// -----------------------------------------------------
+// PLAYER
+// -----------------------------------------------------
+const cube = new THREE.Mesh(
+  new THREE.BoxGeometry(1,1,1),
+  new THREE.MeshStandardMaterial({ color: 0x00ff00 })
+);
+cube.position.set(0, 1, 0);
+scene.add(cube);
+
+let startPosition = cube.position.clone();
+let cameraOffset = new THREE.Vector3(0,5,10);
+camera.position.copy(cube.position).add(cameraOffset);
+
+// -----------------------------------------------------
+// INPUT
+// -----------------------------------------------------
+const keys = {};
+document.addEventListener("keydown", e => keys[e.key.toLowerCase()] = true);
+document.addEventListener("keyup",   e => keys[e.key.toLowerCase()] = false);
+
+document.addEventListener("keydown", e => {
+  if (["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(e.key)) keys[e.key] = true;
+});
+document.addEventListener("keyup", e => {
+  if (["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(e.key)) keys[e.key] = false;
+});
+
+const moveSpeed = 0.08;
+let velocityY = 0;
+let onGround = true;
+const gravity = -0.015;
+
+// -----------------------------------------------------
+// TEXTURES
+// -----------------------------------------------------
+const textures = {
+  normal: {
+    paving: textureLoader.load("https://upload.wikimedia.org/wikipedia/commons/thumb/a/a9/Granite_stone_surface.jpg/1280px-Granite_stone_surface.jpg"),
+    brick: textureLoader.load("https://upload.wikimedia.org/wikipedia/commons/9/9a/Brown_brick_wall.jpg")
+  },
+  kill: {
+    lava: textureLoader.load("https://plus.unsplash.com/premium_photo-1752029337982-e5041736c8cc?fm=jpg&q=60&w=3000"),
+    danger: textureLoader.load("https://images.openai.com/static-rsc-1/6o-6CcfKWHQ6UfgRAFdKTEPcBA0e1A7TaI119k0IckLIrcrbVuKWGgEAn_BNY0dIJZGRwsUIlp9-jXqkhOoM7RdTyi9wzkZjRAXho4LeLAe12p74goypU6nIA13VpPc26F_RleLDXx8TmAO6pTdPbg")
+  }
+};
+
+const blockTypeSelect = document.getElementById("blockType");
+const textureSelect = document.getElementById("textureType");
+
+function updateTextureDropdown() {
+  const type = blockTypeSelect.value;
+  textureSelect.innerHTML = "";
+  for (let key in textures[type]) {
+    let opt = document.createElement("option");
+    opt.value = key;
+    opt.textContent = key;
+    textureSelect.appendChild(opt);
+  }
+}
+updateTextureDropdown();
+blockTypeSelect.addEventListener("change", updateTextureDropdown);
+
+const placedBlocks = [];
+
+// -----------------------------------------------------
+// BLOCK PLACEMENT
+// -----------------------------------------------------
+document.getElementById("newObjBtn").addEventListener("click", () => {
+  if (playMode) return;
+  const type = blockTypeSelect.value;
+  const texKey = textureSelect.value;
+  const tex = textures[type][texKey];
+
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  const block = new THREE.Mesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshStandardMaterial({ map: tex }));
+  block.position.copy(cube.position).round();
+  block.userData.type = type;
+  scene.add(block);
+  placedBlocks.push(block);
+});
+
+document.getElementById("undoBtn").addEventListener("click", () => {
+  if (playMode) return;
+  const last = placedBlocks.pop();
+  if (last) scene.remove(last);
+});
+
+let playMode = false;
+document.getElementById("playBtn").addEventListener("click", () => {
+  playMode = !playMode;
+  document.getElementById("playBtn").textContent = playMode ? "Edit" : "Play";
+});
+
+// -----------------------------------------------------
+// COLLISION
+// -----------------------------------------------------
+function checkCollision(newPos) {
+  for (let block of placedBlocks) {
+    const dx = Math.abs(newPos.x - block.position.x);
+    const dy = Math.abs(newPos.y - block.position.y);
+    const dz = Math.abs(newPos.z - block.position.z);
+    if (dx < 1 && dy < 1 && dz < 1) return block;
+  }
+  return null;
+}
+
+// -----------------------------------------------------
+// ANIMATION LOOP
+// -----------------------------------------------------
+function animate() {
+  requestAnimationFrame(animate);
+
+  // --- Camera-relative directions ---
+  let forward = new THREE.Vector3();
+  camera.getWorldDirection(forward);
+  forward.y = 0;
+  forward.normalize();
+
+  let right = new THREE.Vector3();
+  right.crossVectors(forward, new THREE.Vector3(0,1,0)).normalize(); // FIXED HERE ✔
+
+  // -------------------------------------------------
+  // EDIT MODE
+  // -------------------------------------------------
+  if (!playMode) {
+    if (keys["w"]) cube.position.add(forward.clone().multiplyScalar(moveSpeed));
+    if (keys["s"]) cube.position.add(forward.clone().multiplyScalar(-moveSpeed));
+    if (keys["a"]) cube.position.add(right.clone().multiplyScalar(-moveSpeed));
+    if (keys["d"]) cube.position.add(right.clone().multiplyScalar(moveSpeed));
+
+    if (keys["i"]) cube.position.y += moveSpeed;
+    if (keys["k"]) cube.position.y -= moveSpeed;
+  }
+
+  // -------------------------------------------------
+  // PLAY MODE
+  // -------------------------------------------------
+  else {
+    const newPos = cube.position.clone();
+
+    if (keys["w"]) newPos.add(forward.clone().multiplyScalar(moveSpeed));
+    if (keys["s"]) newPos.add(forward.clone().multiplyScalar(-moveSpeed));
+    if (keys["a"]) newPos.add(right.clone().multiplyScalar(-moveSpeed));
+    if (keys["d"]) newPos.add(right.clone().multiplyScalar(moveSpeed));
+
+    const hit = checkCollision(newPos);
+    if (!hit) cube.position.copy(newPos);
+    else if (hit.userData.type === "kill") cube.position.copy(startPosition);
+
+    if (keys[" "] && onGround) { velocityY = 0.3; onGround = false; }
+    velocityY += gravity;
+    cube.position.y += velocityY;
+
+    for (let block of placedBlocks) {
+      const closeX = Math.abs(cube.position.x - block.position.x) < 1;
+      const closeZ = Math.abs(cube.position.z - block.position.z) < 1;
+
+      if (closeX && closeZ) {
+        if (block.userData.type === "kill" && Math.abs(cube.position.y - block.position.y) < 1) {
+          cube.position.copy(startPosition);
+          velocityY = 0;
+          onGround = true;
+          continue;
+        }
+
+        if (cube.position.y + 0.5 >= block.position.y - 0.5 && velocityY > 0) {
+          cube.position.y = block.position.y - 1;
+          velocityY = 0;
+        }
+        if (cube.position.y - 0.5 <= block.position.y + 0.5 && velocityY < 0) {
+          cube.position.y = block.position.y + 1;
+          velocityY = 0;
+          onGround = true;
+        }
+      }
+    }
+
+    if (cube.position.y <= 1) {
+      cube.position.y = 1;
+      velocityY = 0;
+      onGround = true;
+    }
+  }
+
+  // -------------------------------------------------
+  // CAMERA ORBIT AROUND PLAYER
+  // -------------------------------------------------
+  const angleSpeed = 0.1;
+  let offset = camera.position.clone().sub(cube.position);
+  let radius = offset.length();
+  let theta = Math.atan2(offset.x, offset.z);
+  let phi = Math.acos(offset.y / radius);
+
+  if (keys["ArrowLeft"]) theta -= angleSpeed;
+  if (keys["ArrowRight"]) theta += angleSpeed;
+  if (keys["ArrowUp"]) phi = Math.max(0.1, phi - angleSpeed);
+  if (keys["ArrowDown"]) phi = Math.min(Math.PI - 0.1, phi + angleSpeed);
+
+  offset.x = radius * Math.sin(phi) * Math.sin(theta);
+  offset.y = radius * Math.cos(phi);
+  offset.z = radius * Math.sin(phi) * Math.cos(theta);
+
+  cameraOffset.copy(offset);
+
+  camera.position.lerp(cube.position.clone().add(cameraOffset), 0.1);
+  camera.lookAt(cube.position);
+
+  renderer.render(scene, camera);
+}
+
+animate();
+
+// Resize
+window.addEventListener("resize", () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+</script>
+</body>
+</html>
